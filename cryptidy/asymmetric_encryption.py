@@ -6,7 +6,7 @@
 """
 Asymmetric encryption using RSA private + public keys that encrypt a session key for
 AES-256 symmetric encryption routines based on pycryptodomex / pycryptodome
-This library may encrypt / decrypt strings, bytes or python objects that support pickling
+This library may encrypt / decrypt basic python types, see safe_pickle
 
 Versioning semantics:
     Major version: backward compatibility breaking changes
@@ -19,10 +19,10 @@ __intname__ = "cryptidy.asymmetric_encryption"
 __author__ = "Orsiris de Jong"
 __copyright__ = "Copyright (C) 2020-2024 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
-__version__ = "1.2.3"
-__build__ = "2024101801"
+__version__ = "2.0.0"
+__build__ = "2026123001"
 
-import sys
+from functools import partial
 from logging import getLogger
 from base64 import b64encode, b64decode
 from binascii import Error as binascii_Error
@@ -76,14 +76,7 @@ def verify_key(key, key_type):
     if key is None:
         raise TypeError("No {} key provided.".format(key_type))
 
-    # Python 2 fix where RSA keys are 'unicode' type, which does not exist in Python 3 anymore
-    # Python 2 has a class 'basestring' which includes all string types
-    if sys.version_info[0] < 3:
-        # pylint: disable=E0602,undefined-variable
-        string_type = basestring  # noqa: F821
-    else:
-        string_type = str
-    if not isinstance(key, string_type):
+    if not isinstance(key, str):
         raise TypeError(
             "Wrong {} key provided. PEM encoded key should be passed, not bytes.".format(
                 key_type
@@ -125,7 +118,7 @@ def encrypt_message(msg, public_key):
 def rsa_encrypt_message(msg, public_key):
     # type: (Any, str) -> bytes
     """
-    RSA encrypt a python object / bytes / string and add an encryption timestamp
+    RSA encrypt basic python types and add an encryption timestamp
 
     :param msg: original data
     :param public_key: rsa public key
@@ -148,37 +141,46 @@ def rsa_encrypt_message(msg, public_key):
         enc_session_key = cipher_rsa.encrypt(session_key)
         return enc_session_key + aes_encrypt_message(msg, session_key)
     except Exception as exc:  # pylint: disable=W0703,broad-except
-        # goodenough(TM) Magic to avoid SyntaxError on PEP-0409 statements in Python < 3.3
-        err = 'raise ValueError("Cannot RSA encrypt data: {}")'.format(exc)
-        if sys.version_info[0] < 3 or (
-            sys.version_info[0] == 3 and sys.version_info[1] < 4
-        ):
-            exec(err)
-        else:
-            exec(err + " from None")
+        raise ValueError("Cannot RSA encrypt data: {}".format(exc)) from None
 
 
 def decrypt_message_hf(
-    msg, key, header=None, footer=None, random_header_len=0, random_footer_len=0
+    msg,
+    key,
+    header=None,
+    footer=None,
+    random_header_len=0,
+    random_footer_len=0,
+    *,
+    objects_as_records=False
 ):
-    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int) -> Tuple[datetime, Any]
+    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int, bool) -> Tuple[datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
     return remove_hf(
-        msg, key, decrypt_message, header, footer, random_header_len, random_footer_len
+        msg,
+        key,
+        partial(decrypt_message, objects_as_records=objects_as_records),
+        header,
+        footer,
+        random_header_len,
+        random_footer_len,
     )
 
 
-def decrypt_message(msg, private_key, ignore_warnings=False):
-    # type: (Union[bytes, str], str) -> Tuple[datetime, Any]
+def decrypt_message(
+    msg, private_key, ignore_warnings=False, *, objects_as_records=False
+):
+    # type: (Union[bytes, str], str, bool, bool) -> Tuple[datetime, Any]
     """
     Simple base64 wrapper for rsa_decrypt_message
 
     :param msg: b64 encoded original rsa encrypted data
     :param private_key: rsa private key
     :param ignore_warnings: whether to ignore warnings
-    :return: (bytes): rsa decrypted data
+    :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
+    :return: (tuple) encryption timestamp, original data
     """
     verify_key(private_key, "RSA PRIVATE")
     try:
@@ -188,18 +190,26 @@ def decrypt_message(msg, private_key, ignore_warnings=False):
             "decrypt_message accepts b64 encoded byte objects"
         )  # pylint: disable=W0707,raise-missing-from
 
-    return rsa_decrypt_message(decoded_msg, private_key, ignore_warnings)
+    return rsa_decrypt_message(
+        decoded_msg,
+        private_key,
+        ignore_warnings,
+        objects_as_records=objects_as_records,
+    )
 
 
-def rsa_decrypt_message(msg, private_key, ignore_warnings=False):
-    # type: (bytes, str) -> Tuple[datetime, Any]
+def rsa_decrypt_message(
+    msg, private_key, ignore_warnings=False, *, objects_as_records=False
+):
+    # type: (bytes, str, bool, bool) -> Tuple[datetime, Any]
     """
-    RSA decrypt a python object / bytes / string and check the encryption timestamp
+    RSA decrypt basic python types and check the encryption timestamp
 
     :param msg: original rsa encrypted data
     :param private_key: rsa encryption key
     :param ignore_warnings: whether to ignore warnings
-    :return: original data
+    :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
+    :return: (tuple) encryption timestamp, original data
     """
     private_key = RSA.import_key(private_key)
     enc_session_key_size = int(private_key.size_in_bits() / 8)
@@ -217,15 +227,13 @@ def rsa_decrypt_message(msg, private_key, ignore_warnings=False):
             "You need a private key to decrypt data."
         )  # pylint: disable=W0707,raise-missing-from
     except ValueError as exc:
-        # goodenough(TM) Magic to avoid SyntaxError on PEP-0409 statements in Python < 3.3
-        err = 'raise ValueError("RSA Integrity check failed, cannot decrypt data: {}")'.format(
-            exc
-        )
-        if sys.version_info[0] < 3 or (
-            sys.version_info[0] == 3 and sys.version_info[1] < 4
-        ):
-            exec(err)
-        else:
-            exec(err + " from None")
+        raise ValueError(
+            "RSA Integrity check failed, cannot decrypt data: {}".format(exc)
+        ) from None
 
-    return aes_decrypt_message(aes_encrypted_msg, session_key, ignore_warnings)
+    return aes_decrypt_message(
+        aes_encrypted_msg,
+        session_key,
+        ignore_warnings,
+        objects_as_records=objects_as_records,
+    )
