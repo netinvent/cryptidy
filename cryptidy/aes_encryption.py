@@ -17,10 +17,9 @@ __intname__ = "cryptidy.aes_encryption"
 __author__ = "Orsiris de Jong"
 __copyright__ = "Copyright (C) 2018-2024 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
-__version__ = "1.2.3"
-__build__ = "2024101801"
+__version__ = "2.0.0"
+__build__ = "2026123001"
 
-import sys
 from logging import getLogger
 import string
 import random
@@ -75,14 +74,7 @@ def aes_encrypt(msg, aes_key):
         ciphertext, tag = cipher.encrypt_and_digest(msg)
         return cipher.nonce, tag, ciphertext
     except Exception as exc:  # pylint: disable=W0703,broad-except
-        # goodenough(TM) Magic to avoid SyntaxError on PEP-0409 statements in Python < 3.3
-        err = 'raise ValueError("Encrypt failed: {}")'.format(exc)
-        if sys.version_info[0] < 3 or (
-            sys.version_info[0] == 3 and sys.version_info[1] < 4
-        ):
-            exec(err)
-        else:
-            exec(err + " from None")
+        raise ValueError("Encrypt failed: {}".format(exc)) from None
 
 
 def aes_decrypt(aes_key, nonce, tag, ciphertext):
@@ -108,14 +100,7 @@ def aes_decrypt(aes_key, nonce, tag, ciphertext):
         data = cipher.decrypt_and_verify(ciphertext, tag)
         return data
     except Exception as exc:  # pylint: disable=W0703,broad-except
-        # goodenough(TM) Magic to avoid SyntaxError on PEP-0409 statements in Python < 3.3
-        err = 'raise ValueError("Decrypt failed: {}")'.format(exc)
-        if sys.version_info[0] < 3 or (
-            sys.version_info[0] == 3 and sys.version_info[1] < 4
-        ):
-            exec(err)
-        else:
-            exec(err + " from None")
+        raise ValueError("Decrypt failed: {}".format(exc)) from None
 
 
 def generate_random_string(size=8, chars=string.ascii_letters + string.digits):
