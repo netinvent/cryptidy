@@ -82,7 +82,13 @@ def verify_key(key, key_type):
                 key_type
             )
         )
-    if "-----BEGIN {} KEY-----\n".format(key_type) not in key:
+    # Private keys may use PKCS#1 (RSA PRIVATE) or PKCS#8 (PRIVATE) format
+    headers = ["-----BEGIN {} KEY-----".format(key_type)]
+    if key_type == "RSA PRIVATE":
+        headers.append("-----BEGIN PRIVATE KEY-----")
+        if "ENCRYPTED" in key:
+            raise TypeError("Private keys with a passphrase are not supported.")
+    if not any(header in key for header in headers):
         raise TypeError(
             "Wrong {} key provided. Does not look like a PEM encoded key.".format(
                 key_type
@@ -143,7 +149,7 @@ def rsa_encrypt_message(msg, public_key, *, legacy_format=False):
 
     try:
         # Triggers ValueError on invalid pubkey
-        public_key = RSA.import_key(public_key)
+        public_key = RSA.import_key(public_key.strip())
         cipher_rsa = PKCS1_OAEP.new(key=public_key, hashAlgo=HASH_ALGO)
 
         # Let's create an aes encryption key based on the RSA pubkey size
@@ -173,10 +179,11 @@ def decrypt_message_hf(
     random_header_len=0,
     random_footer_len=0,
     *,
+    ignore_warnings=False,
     objects_as_records=False,
     require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int, bool, bool) -> Tuple[datetime, Any]
+    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int, bool, bool, bool) -> Tuple[datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
@@ -185,6 +192,7 @@ def decrypt_message_hf(
         key,
         partial(
             decrypt_message,
+            ignore_warnings=ignore_warnings,
             objects_as_records=objects_as_records,
             require_trusted_timestamp=require_trusted_timestamp,
         ),
@@ -192,6 +200,7 @@ def decrypt_message_hf(
         footer,
         random_header_len,
         random_footer_len,
+        ignore_warnings,
     )
 
 
@@ -250,7 +259,7 @@ def rsa_decrypt_message(
     :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
     :return: (tuple) encryption timestamp (UTC), original data
     """
-    private_key = RSA.import_key(private_key)
+    private_key = RSA.import_key(private_key.strip())
     # Rounded up when the key size is not a multiple of 8 bits
     enc_session_key_size = private_key.size_in_bytes()
 
