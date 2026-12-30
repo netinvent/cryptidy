@@ -86,20 +86,17 @@ def verify_key(aes_key):
     Simple key length and type verification to make decryption debugging easier
     """
 
+    if aes_key is None:
+        raise TypeError("No encryption key provided.")
+    # The text version of bytes contains readable characters as is
+    if "-----BEGIN" in repr(aes_key):
+        raise TypeError("Wrong encryption key provided. This looks like an RSA key.")
+    if not isinstance(aes_key, bytes):
+        raise TypeError("Wrong encryption key provided. Key type should be binary.")
     if not len(aes_key) in [16, 24, 32]:
         raise TypeError(
             "Wrong encryption key provided. Allowed key sizes are 16, 24 or 32 bytes."
         )
-    try:
-        if "BEGIN" in aes_key.decode("utf-8", errors="backslashreplace"):
-            raise TypeError(
-                "Wrong encryption key provided. This looks like an RSA key."
-            )
-    except (UnicodeDecodeError, TypeError):
-        # On earlier Python versions, keys cannot be decoded
-        pass
-    if not isinstance(aes_key, bytes):
-        raise TypeError("Wrong encryption key provided. Key type should be binary.")
 
 
 def encrypt_message_hf(
@@ -175,10 +172,11 @@ def decrypt_message_hf(
     random_header_len=0,
     random_footer_len=0,
     *,
+    ignore_warnings=False,
     objects_as_records=False,
     require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool, bool, bool) -> Tuple[datetime.datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
@@ -187,6 +185,7 @@ def decrypt_message_hf(
         key,
         partial(
             decrypt_message,
+            ignore_warnings=ignore_warnings,
             objects_as_records=objects_as_records,
             require_trusted_timestamp=require_trusted_timestamp,
         ),
@@ -194,18 +193,25 @@ def decrypt_message_hf(
         footer,
         random_header_len,
         random_footer_len,
+        ignore_warnings,
     )
 
 
 def decrypt_message(
-    msg, aes_key, *, objects_as_records=False, require_trusted_timestamp=False
+    msg,
+    aes_key,
+    ignore_warnings=False,
+    *,
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], bytes, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (Union[bytes, str], bytes, bool, bool, bool) -> Tuple[datetime.datetime, Any]
     """
     Simple base64 wrapper for aes_decrypt_message that adds optional headers and footers for message identification
 
     :param msg: b64 encoded original aes encrypted data
     :param aes_key: aes encryption key
+    :param ignore_warnings: whether to ignore warnings or not
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
     :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
     :return: (tuple) encryption timestamp (UTC), original data
@@ -220,6 +226,7 @@ def decrypt_message(
     return aes_decrypt_message(
         decoded_msg,
         aes_key,
+        ignore_warnings,
         objects_as_records=objects_as_records,
         require_trusted_timestamp=require_trusted_timestamp,
     )
