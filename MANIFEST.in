@@ -1,0 +1,2 @@
+include cryptidy/requirements.txt
+include tests/messages_1_2_4.py

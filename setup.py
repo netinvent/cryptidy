@@ -8,29 +8,17 @@ __intname__ = "cryptidy.setup"
 __author__ = "Orsiris de Jong"
 __copyright__ = "Copyright (C) 2021 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
-__build__ = "2021031601"
+__build__ = "2026123001"
 
 import os
-import sys
 
-import pkg_resources
 import setuptools
 
 
 def _read_file(filename):
     here = os.path.abspath(os.path.dirname(__file__))
-    if sys.version_info[0] > 2:
-        with open(os.path.join(here, filename), "r", encoding="utf-8") as file_handle:
-            return file_handle.read()
-    else:
-        # With python 2.7, open has no encoding parameter, resulting in TypeError
-        # Fix with io.open (slow but works)
-        from io import open as io_open
-
-        with io_open(
-            os.path.join(here, filename), "r", encoding="utf-8"
-        ) as file_handle:
-            return file_handle.read()
+    with open(os.path.join(here, filename), "r", encoding="utf-8") as file_handle:
+        return file_handle.read()
 
 
 def get_metadata(package_file):
@@ -54,19 +42,9 @@ def parse_requirements(filename):
     There is a parse_requirements function in pip but it keeps changing import path
     Let's build a simple one
     """
-    try:
-        requirements_txt = _read_file(filename)
-        install_requires = [
-            str(requirement)
-            for requirement in pkg_resources.parse_requirements(requirements_txt)
-        ]
-        return install_requires
-    except OSError:
-        print(
-            'WARNING: No requirements.txt file found as "{}". Please check path or create an empty one'.format(
-                filename
-            )
-        )
+    # Fail when the file is missing, or the package would be built without its dependencies
+    lines = [line.strip() for line in _read_file(filename).splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 PACKAGE_NAME = "cryptidy"
@@ -97,7 +75,7 @@ setuptools.setup(
     ],
     long_description=long_description,
     long_description_content_type="text/markdown",
-    pyton_requires=">=2.7",
+    python_requires=">=3.6",
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",
