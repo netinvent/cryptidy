@@ -15,7 +15,7 @@ Versioning semantics:
 
 __intname__ = "cryptidy.aes_encryption"
 __author__ = "Orsiris de Jong"
-__copyright__ = "Copyright (C) 2018-2024 Orsiris de Jong"
+__copyright__ = "Copyright (C) 2018-2027 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
 __version__ = "2.0.0"
 __build__ = "2026123001"
@@ -53,13 +53,14 @@ def generate_key(size=32):
         )  # pylint: disable=W0707,raise-missing-from
 
 
-def aes_encrypt(msg, aes_key):
-    # type: (bytes, bytes) -> Tuple[Union[bytes, bytearray, memoryview], bytes, bytes]
+def aes_encrypt(msg, aes_key, associated_data=b""):
+    # type: (bytes, bytes, bytes) -> Tuple[Union[bytes, bytearray, memoryview], bytes, bytes]
     """
     Encrypt a bytes message
 
     :param msg:  Message to encrypt
     :param aes_key: AES encryption key
+    :param associated_data: data which is not encrypted, but cannot be modified without making decryption fail
 
     :return: (tuple) encrypted message composed of nonce, tag and ciphertext
     """
@@ -71,14 +72,16 @@ def aes_encrypt(msg, aes_key):
         else:
             raise ValueError("No AES key provided.")
 
+        if associated_data:
+            cipher.update(associated_data)
         ciphertext, tag = cipher.encrypt_and_digest(msg)
         return cipher.nonce, tag, ciphertext
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError("Encrypt failed: {}".format(exc)) from None
 
 
-def aes_decrypt(aes_key, nonce, tag, ciphertext):
-    # type: (bytes, bytes, bytes, bytes) -> bytes
+def aes_decrypt(aes_key, nonce, tag, ciphertext, associated_data=b""):
+    # type: (bytes, bytes, bytes, bytes, bytes) -> bytes
     """
     Decrypt a bytes message
 
@@ -86,6 +89,7 @@ def aes_decrypt(aes_key, nonce, tag, ciphertext):
     :param nonce: encryption nonce
     :param tag: encryption tag
     :param ciphertext: message to decrypt
+    :param associated_data: same data as given for encryption
     :return: (bytes) original message
     """
 
@@ -97,6 +101,8 @@ def aes_decrypt(aes_key, nonce, tag, ciphertext):
         else:
             raise ValueError("No aes key provided.")
 
+        if associated_data:
+            cipher.update(associated_data)
         data = cipher.decrypt_and_verify(ciphertext, tag)
         return data
     except Exception as exc:  # pylint: disable=W0703,broad-except

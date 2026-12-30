@@ -17,7 +17,7 @@ Versioning semantics:
 
 __intname__ = "cryptidy.symmetric_encryption"
 __author__ = "Orsiris de Jong"
-__copyright__ = "Copyright (C) 2018-2026 Orsiris de Jong"
+__copyright__ = "Copyright (C) 2018-2027 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
 __version__ = "2.0.0"
 __build__ = "2026123001"
@@ -72,6 +72,13 @@ except ImportError:
 
 logger = getLogger()
 
+# Messages are made of nonce (16 bytes), tag (16 bytes), timestamp (32 bytes) and encrypted data
+# The timestamp is readable without key:
+#   cryptidy 1.x: "1700000000.123", not covered by the tag, so anyone may modify it
+#   cryptidy 2.x: "2:1700000000.123", covered by the tag. Removing the prefix makes decryption fail too
+FORMAT_PREFIX = "2:"
+TIMESTAMP_LEN = 32
+
 
 def verify_key(aes_key):
     # type: (bytes) -> None
@@ -96,40 +103,63 @@ def verify_key(aes_key):
 
 
 def encrypt_message_hf(
-    msg, key, header=b"", footer=b"", random_header_len=0, random_footer_len=0
+    msg,
+    key,
+    header=b"",
+    footer=b"",
+    random_header_len=0,
+    random_footer_len=0,
+    *,
+    legacy_format=False
 ):
-    # type: (Any, bytes, Union[str, bytes], Union[str, bytes], int, int) -> bytes
+    # type: (Any, bytes, Union[str, bytes], Union[str, bytes], int, int, bool) -> bytes
     """
     Optional (user called fn) add headers / footers after encrypting
     """
     return add_hf(
-        msg, key, encrypt_message, header, footer, random_header_len, random_footer_len
+        msg,
+        key,
+        partial(encrypt_message, legacy_format=legacy_format),
+        header,
+        footer,
+        random_header_len,
+        random_footer_len,
     )
 
 
-def encrypt_message(msg, aes_key):
-    # type: (Any, bytes) -> bytes
+def encrypt_message(msg, aes_key, *, legacy_format=False):
+    # type: (Any, bytes, bool) -> bytes
     """
     Simple base64 wrapper for aes_encrypt_message
+
+    :param msg: original data, made of basic python types
+    :param aes_key: aes encryption key
+    :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
+    :return: (bytes) base64 encoded aes encrypted message
     """
     verify_key(aes_key)
-    return b64encode(aes_encrypt_message(msg, aes_key))
+    return b64encode(aes_encrypt_message(msg, aes_key, legacy_format=legacy_format))
 
 
-def aes_encrypt_message(msg, aes_key):
-    # type: (Any, bytes) -> bytes
+def aes_encrypt_message(msg, aes_key, *, legacy_format=False):
+    # type: (Any, bytes, bool) -> bytes
     """
     AES encrypt basic python types and add an encryption timestamp
 
     :param msg: original data, made of basic python types
     :param aes_key: aes encryption key
+    :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
     :return: (bytes): encrypted data
     """
 
     try:
-        nonce, tag, ciphertext = aes_encrypt(safe_pickle.dumps(msg), aes_key)
-
-        timestamp = pad(str(timestamp_get())).encode("utf-8")
+        timestamp = str(timestamp_get())
+        if not legacy_format:
+            timestamp = FORMAT_PREFIX + timestamp
+        timestamp = pad(timestamp, TIMESTAMP_LEN).encode("utf-8")
+        nonce, tag, ciphertext = aes_encrypt(
+            safe_pickle.dumps(msg), aes_key, b"" if legacy_format else timestamp
+        )
         return nonce + tag + timestamp + ciphertext
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError(
@@ -145,16 +175,21 @@ def decrypt_message_hf(
     random_header_len=0,
     random_footer_len=0,
     *,
-    objects_as_records=False
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool) -> Tuple[datetime.datetime, Any]
+    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool, bool) -> Tuple[datetime.datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
     return remove_hf(
         msg,
         key,
-        partial(decrypt_message, objects_as_records=objects_as_records),
+        partial(
+            decrypt_message,
+            objects_as_records=objects_as_records,
+            require_trusted_timestamp=require_trusted_timestamp,
+        ),
         header,
         footer,
         random_header_len,
@@ -162,15 +197,18 @@ def decrypt_message_hf(
     )
 
 
-def decrypt_message(msg, aes_key, *, objects_as_records=False):
-    # type: (Union[bytes, str], bytes, bool) -> Tuple[datetime.datetime, Any]
+def decrypt_message(
+    msg, aes_key, *, objects_as_records=False, require_trusted_timestamp=False
+):
+    # type: (Union[bytes, str], bytes, bool, bool) -> Tuple[datetime.datetime, Any]
     """
     Simple base64 wrapper for aes_decrypt_message that adds optional headers and footers for message identification
 
     :param msg: b64 encoded original aes encrypted data
     :param aes_key: aes encryption key
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
-    :return: (tuple) encryption timestamp, original data
+    :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :return: (tuple) encryption timestamp (UTC), original data
     """
     verify_key(aes_key)
     try:
@@ -180,14 +218,41 @@ def decrypt_message(msg, aes_key, *, objects_as_records=False):
             "decrypt_message accepts b64 encoded byte objects"
         )  # pylint: disable=W0707,raise-missing-from
     return aes_decrypt_message(
-        decoded_msg, aes_key, objects_as_records=objects_as_records
+        decoded_msg,
+        aes_key,
+        objects_as_records=objects_as_records,
+        require_trusted_timestamp=require_trusted_timestamp,
     )
 
 
+def _parse_timestamp(timestamp):
+    # type: (bytes) -> Tuple[datetime.datetime, bool]
+    """
+    Decode the timestamp of a message
+
+    :return: (tuple) UTC timestamp, True if the timestamp is covered by the encryption tag
+    """
+    try:
+        text = unpad(timestamp.decode("utf-8"))
+        is_trusted = text.startswith(FORMAT_PREFIX)
+        if is_trusted:
+            text = text[len(FORMAT_PREFIX) :]
+        # Unlike fromtimestamp(), this works for the same dates on all platforms
+        epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+        return epoch + datetime.timedelta(seconds=float(text)), is_trusted
+    except (ValueError, IndexError, OverflowError) as exc:
+        raise ValueError("Encryption timestamp is bogus: {}".format(exc)) from None
+
+
 def aes_decrypt_message(
-    msg, aes_key, ignore_warnings=False, *, objects_as_records=False
+    msg,
+    aes_key,
+    ignore_warnings=False,
+    *,
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (bytes, bytes, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (bytes, bytes, bool, bool, bool) -> Tuple[datetime.datetime, Any]
     """
     AES decrypt basic python types and check the encryption timestamp
 
@@ -195,32 +260,27 @@ def aes_decrypt_message(
     :param aes_key: aes encryption key
     :param ignore_warnings: whether to ignore warnings or not
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
-    :return: (tuple) encryption timestamp, original data
+    :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :return: (tuple) encryption timestamp (UTC), original data
     """
     nonce, tag, timestamp, ciphertext = (msg[0:16], msg[16:32], msg[32:64], msg[64:])
 
-    try:
-        source_timestamp = float(unpad(timestamp.decode("utf-8")))
-        timestamp_now = timestamp_get()
-        if source_timestamp > timestamp_now and ignore_warnings is not True:
-            msg = "*** WARNING *** Encrypted data timestamp is in future\n"
-            logger.warning(msg)
-        source_timestamp = datetime.datetime.fromtimestamp(source_timestamp)
-    except (
-        TypeError,
-        AttributeError,
-        UnicodeDecodeError,
-        ValueError,
-        IndexError,
-    ) as exc:
+    source_timestamp, is_trusted = _parse_timestamp(timestamp)
+    if require_trusted_timestamp and not is_trusted:
         raise ValueError(
-            "Encryption timestamp is bogus: {}".format(exc)
-        )  # pylint: disable=W0707,raise-missing-from
+            "Encryption timestamp cannot be trusted, message uses cryptidy 1.x format"
+        )
 
     try:
-        data = aes_decrypt(aes_key, nonce, tag, ciphertext)
+        data = aes_decrypt(
+            aes_key, nonce, tag, ciphertext, timestamp if is_trusted else b""
+        )
         aes_key = None  # Wipe from memory as soon as possible
         data = safe_pickle.loads(data, objects_as_records)
-        return source_timestamp, data
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError("Cannot decrypt AES data: {}".format(exc)) from None
+
+    # Only now do we know that the timestamp has not been modified
+    if source_timestamp.timestamp() > timestamp_get() and ignore_warnings is not True:
+        logger.warning("*** WARNING *** Encrypted data timestamp is in future\n")
+    return source_timestamp, data

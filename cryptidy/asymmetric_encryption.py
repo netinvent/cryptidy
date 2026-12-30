@@ -17,7 +17,7 @@ Versioning semantics:
 
 __intname__ = "cryptidy.asymmetric_encryption"
 __author__ = "Orsiris de Jong"
-__copyright__ = "Copyright (C) 2020-2024 Orsiris de Jong"
+__copyright__ = "Copyright (C) 2020-2027 Orsiris de Jong"
 __licence__ = "BSD 3 Clause"
 __version__ = "2.0.0"
 __build__ = "2026123001"
@@ -91,37 +91,52 @@ def verify_key(key, key_type):
 
 
 def encrypt_message_hf(
-    msg, key, header=b"", footer=b"", random_header_len=0, random_footer_len=0
+    msg,
+    key,
+    header=b"",
+    footer=b"",
+    random_header_len=0,
+    random_footer_len=0,
+    *,
+    legacy_format=False
 ):
-    # type: (Any, str, Union[str, bytes], Union[str, bytes], int, int) -> bytes
+    # type: (Any, str, Union[str, bytes], Union[str, bytes], int, int, bool) -> bytes
     """
     Optional (user called fn) add headers / footers after encrypting
     """
     return add_hf(
-        msg, key, encrypt_message, header, footer, random_header_len, random_footer_len
+        msg,
+        key,
+        partial(encrypt_message, legacy_format=legacy_format),
+        header,
+        footer,
+        random_header_len,
+        random_footer_len,
     )
 
 
-def encrypt_message(msg, public_key):
-    # type: (Any, str) -> bytes
+def encrypt_message(msg, public_key, *, legacy_format=False):
+    # type: (Any, str, bool) -> bytes
     """
     Simple base64 wrapper for rsa_encrypt_message
 
-    :param msg: original encrypted message
+    :param msg: original data, made of basic python types
     :param public_key: rsa public key
+    :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
     :return: (bytes) base64 encoded aes encrypted message
     """
     verify_key(public_key, "PUBLIC")
-    return b64encode(rsa_encrypt_message(msg, public_key))
+    return b64encode(rsa_encrypt_message(msg, public_key, legacy_format=legacy_format))
 
 
-def rsa_encrypt_message(msg, public_key):
-    # type: (Any, str) -> bytes
+def rsa_encrypt_message(msg, public_key, *, legacy_format=False):
+    # type: (Any, str, bool) -> bytes
     """
     RSA encrypt basic python types and add an encryption timestamp
 
     :param msg: original data
     :param public_key: rsa public key
+    :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
     :return: (bytes): encrypted data
     """
     # Note: No need to pickle the message, since this will be done in symmetric encryption
@@ -143,7 +158,9 @@ def rsa_encrypt_message(msg, public_key):
 
         # RSA encrypt the aes encryption key and use the original key to encrypt our message using AES
         enc_session_key = cipher_rsa.encrypt(session_key)
-        return enc_session_key + aes_encrypt_message(msg, session_key)
+        return enc_session_key + aes_encrypt_message(
+            msg, session_key, legacy_format=legacy_format
+        )
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError("Cannot RSA encrypt data: {}".format(exc)) from None
 
@@ -156,16 +173,21 @@ def decrypt_message_hf(
     random_header_len=0,
     random_footer_len=0,
     *,
-    objects_as_records=False
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int, bool) -> Tuple[datetime, Any]
+    # type: (Union[bytes, str], str, Union[str, bytes], Union[str, bytes], int, int, bool, bool) -> Tuple[datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
     return remove_hf(
         msg,
         key,
-        partial(decrypt_message, objects_as_records=objects_as_records),
+        partial(
+            decrypt_message,
+            objects_as_records=objects_as_records,
+            require_trusted_timestamp=require_trusted_timestamp,
+        ),
         header,
         footer,
         random_header_len,
@@ -174,9 +196,14 @@ def decrypt_message_hf(
 
 
 def decrypt_message(
-    msg, private_key, ignore_warnings=False, *, objects_as_records=False
+    msg,
+    private_key,
+    ignore_warnings=False,
+    *,
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (Union[bytes, str], str, bool, bool) -> Tuple[datetime, Any]
+    # type: (Union[bytes, str], str, bool, bool, bool) -> Tuple[datetime, Any]
     """
     Simple base64 wrapper for rsa_decrypt_message
 
@@ -184,7 +211,8 @@ def decrypt_message(
     :param private_key: rsa private key
     :param ignore_warnings: whether to ignore warnings
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
-    :return: (tuple) encryption timestamp, original data
+    :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :return: (tuple) encryption timestamp (UTC), original data
     """
     verify_key(private_key, "RSA PRIVATE")
     try:
@@ -199,13 +227,19 @@ def decrypt_message(
         private_key,
         ignore_warnings,
         objects_as_records=objects_as_records,
+        require_trusted_timestamp=require_trusted_timestamp,
     )
 
 
 def rsa_decrypt_message(
-    msg, private_key, ignore_warnings=False, *, objects_as_records=False
+    msg,
+    private_key,
+    ignore_warnings=False,
+    *,
+    objects_as_records=False,
+    require_trusted_timestamp=False
 ):
-    # type: (bytes, str, bool, bool) -> Tuple[datetime, Any]
+    # type: (bytes, str, bool, bool, bool) -> Tuple[datetime, Any]
     """
     RSA decrypt basic python types and check the encryption timestamp
 
@@ -213,7 +247,8 @@ def rsa_decrypt_message(
     :param private_key: rsa encryption key
     :param ignore_warnings: whether to ignore warnings
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
-    :return: (tuple) encryption timestamp, original data
+    :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :return: (tuple) encryption timestamp (UTC), original data
     """
     private_key = RSA.import_key(private_key)
     # Rounded up when the key size is not a multiple of 8 bits
@@ -241,4 +276,5 @@ def rsa_decrypt_message(
         session_key,
         ignore_warnings,
         objects_as_records=objects_as_records,
+        require_trusted_timestamp=require_trusted_timestamp,
     )
