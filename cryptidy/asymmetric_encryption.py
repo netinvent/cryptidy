@@ -58,7 +58,7 @@ def generate_keys(length=2048):
     """
     RSA key pair generator
 
-    :param length: key size, can be 1024, 2048 or 4096 bits
+    :param length: key size, at least 1024 bits, 2048 or more recommended
     :return: (tuple) private_key, public_key as PEM format
     """
     if length < 1024:
@@ -132,9 +132,13 @@ def rsa_encrypt_message(msg, public_key):
         cipher_rsa = PKCS1_OAEP.new(key=public_key, hashAlgo=HASH_ALGO)
 
         # Let's create an aes encryption key based on the RSA pubkey size
-        session_key_size = int(public_key.size_in_bits() / 64)
-        # Allowed Cryptodomex session_key_sizes are 16, 24 and 32
-        session_key_size = 32 if session_key_size > 32 else session_key_size
+        # AES only allows 16, 24 and 32 bytes keys, use the biggest one that fits
+        rsa_key_size = public_key.size_in_bits()
+        if rsa_key_size < 1024:
+            raise ValueError("RSA key length must be >= 1024")
+        session_key_size = max(
+            size for size in (16, 24, 32) if size * 64 <= rsa_key_size
+        )
         session_key = get_random_bytes(session_key_size)
 
         # RSA encrypt the aes encryption key and use the original key to encrypt our message using AES
@@ -212,7 +216,8 @@ def rsa_decrypt_message(
     :return: (tuple) encryption timestamp, original data
     """
     private_key = RSA.import_key(private_key)
-    enc_session_key_size = int(private_key.size_in_bits() / 8)
+    # Rounded up when the key size is not a multiple of 8 bits
+    enc_session_key_size = private_key.size_in_bytes()
 
     cipher_rsa = PKCS1_OAEP.new(key=private_key, hashAlgo=HASH_ALGO)
     private_key = None  # Wipe from memory as soon as possible
