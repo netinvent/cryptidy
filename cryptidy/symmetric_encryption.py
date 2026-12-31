@@ -318,7 +318,6 @@ def aes_decrypt_message(
         data = aes_decrypt(
             aes_key, nonce, tag, ciphertext, timestamp if is_trusted else b""
         )
-        aes_key = None  # Wipe from memory as soon as possible
         data = safe_pickle.loads(data, objects_as_records)
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError("Cannot decrypt AES data: {}".format(exc)) from None

@@ -294,7 +294,6 @@ def rsa_decrypt_message(
     enc_session_key_size = private_key.size_in_bytes()
 
     cipher_rsa = PKCS1_OAEP.new(key=private_key, hashAlgo=HASH_ALGO)
-    private_key = None  # Wipe from memory as soon as possible
     enc_session_key, aes_encrypted_msg = (
         msg[0:enc_session_key_size],
         msg[enc_session_key_size:],

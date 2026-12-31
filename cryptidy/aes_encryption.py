@@ -67,8 +67,6 @@ def aes_encrypt(msg, aes_key, associated_data=b""):
     try:
         if aes_key is not None:
             cipher = AES.new(aes_key, AES.MODE_EAX)
-            # wipe key from memory as soon as it's been used
-            aes_key = None
         else:
             raise ValueError("No AES key provided.")
 
@@ -96,8 +94,6 @@ def aes_decrypt(aes_key, nonce, tag, ciphertext, associated_data=b""):
     try:
         if aes_key is not None:
             cipher = AES.new(aes_key, AES.MODE_EAX, nonce)
-            # wipe key from memory as soon as it's been used
-            aes_key = None
         else:
             raise ValueError("No aes key provided.")
 
