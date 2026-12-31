@@ -79,6 +79,9 @@ logger = getLogger()
 FORMAT_PREFIX = "2:"
 TIMESTAMP_LEN = 32
 
+# Big messages need memory and time to decode, even when they contain nothing useful
+DEFAULT_MAX_SIZE = 10 * 1024 * 1024
+
 
 def verify_key(aes_key):
     # type: (bytes) -> None
@@ -99,6 +102,19 @@ def verify_key(aes_key):
         )
 
 
+def verify_size(msg, max_size):
+    # type: (Union[bytes, str], Union[int, None]) -> None
+    """
+    Refuse messages that are too big, before doing anything with them
+    """
+    if max_size is not None and isinstance(msg, (bytes, str)) and len(msg) > max_size:
+        raise ValueError(
+            "Message has {} bytes, which is more than the {} allowed ones. Use max_size to change this limit".format(
+                len(msg), max_size
+            )
+        )
+
+
 def encrypt_message_hf(
     msg,
     key,
@@ -107,16 +123,17 @@ def encrypt_message_hf(
     random_header_len=0,
     random_footer_len=0,
     *,
-    legacy_format=False
+    legacy_format=False,
+    max_size=DEFAULT_MAX_SIZE
 ):
-    # type: (Any, bytes, Union[str, bytes], Union[str, bytes], int, int, bool) -> bytes
+    # type: (Any, bytes, Union[str, bytes], Union[str, bytes], int, int, bool, Union[int, None]) -> bytes
     """
     Optional (user called fn) add headers / footers after encrypting
     """
     return add_hf(
         msg,
         key,
-        partial(encrypt_message, legacy_format=legacy_format),
+        partial(encrypt_message, legacy_format=legacy_format, max_size=max_size),
         header,
         footer,
         random_header_len,
@@ -124,28 +141,36 @@ def encrypt_message_hf(
     )
 
 
-def encrypt_message(msg, aes_key, *, legacy_format=False):
-    # type: (Any, bytes, bool) -> bytes
+def encrypt_message(msg, aes_key, *, legacy_format=False, max_size=DEFAULT_MAX_SIZE):
+    # type: (Any, bytes, bool, Union[int, None]) -> bytes
     """
     Simple base64 wrapper for aes_encrypt_message
 
     :param msg: original data, made of basic python types
     :param aes_key: aes encryption key
     :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
+    :param max_size: refuse messages that are bigger, in bytes. None for no limit
     :return: (bytes) base64 encoded aes encrypted message
     """
     verify_key(aes_key)
-    return b64encode(aes_encrypt_message(msg, aes_key, legacy_format=legacy_format))
+    message = b64encode(
+        aes_encrypt_message(msg, aes_key, legacy_format=legacy_format, max_size=None)
+    )
+    verify_size(message, max_size)
+    return message
 
 
-def aes_encrypt_message(msg, aes_key, *, legacy_format=False):
-    # type: (Any, bytes, bool) -> bytes
+def aes_encrypt_message(
+    msg, aes_key, *, legacy_format=False, max_size=DEFAULT_MAX_SIZE
+):
+    # type: (Any, bytes, bool, Union[int, None]) -> bytes
     """
     AES encrypt basic python types and add an encryption timestamp
 
     :param msg: original data, made of basic python types
     :param aes_key: aes encryption key
     :param legacy_format: write a message that cryptidy 1.x can read, the timestamp of which is not protected
+    :param max_size: refuse messages that are bigger, in bytes. None for no limit
     :return: (bytes): encrypted data
     """
 
@@ -157,11 +182,13 @@ def aes_encrypt_message(msg, aes_key, *, legacy_format=False):
         nonce, tag, ciphertext = aes_encrypt(
             safe_pickle.dumps(msg), aes_key, b"" if legacy_format else timestamp
         )
-        return nonce + tag + timestamp + ciphertext
+        message = nonce + tag + timestamp + ciphertext
     except Exception as exc:  # pylint: disable=W0703,broad-except
         raise ValueError(
             "Cannot AES encrypt data: %s." % exc
         )  # pylint: disable=W0707,raise-missing-from
+    verify_size(message, max_size)
+    return message
 
 
 def decrypt_message_hf(
@@ -174,9 +201,10 @@ def decrypt_message_hf(
     *,
     ignore_warnings=False,
     objects_as_records=False,
-    require_trusted_timestamp=False
+    require_trusted_timestamp=False,
+    max_size=DEFAULT_MAX_SIZE
 ):
-    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (Union[bytes, str], bytes, Union[str, bytes], Union[str, bytes], int, int, bool, bool, bool, Union[int, None]) -> Tuple[datetime.datetime, Any]
     """
     Optional (user called fn) remove headers / footers before decrypting
     """
@@ -188,6 +216,7 @@ def decrypt_message_hf(
             ignore_warnings=ignore_warnings,
             objects_as_records=objects_as_records,
             require_trusted_timestamp=require_trusted_timestamp,
+            max_size=max_size,
         ),
         header,
         footer,
@@ -203,9 +232,10 @@ def decrypt_message(
     ignore_warnings=False,
     *,
     objects_as_records=False,
-    require_trusted_timestamp=False
+    require_trusted_timestamp=False,
+    max_size=DEFAULT_MAX_SIZE
 ):
-    # type: (Union[bytes, str], bytes, bool, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (Union[bytes, str], bytes, bool, bool, bool, Union[int, None]) -> Tuple[datetime.datetime, Any]
     """
     Simple base64 wrapper for aes_decrypt_message that adds optional headers and footers for message identification
 
@@ -214,9 +244,11 @@ def decrypt_message(
     :param ignore_warnings: whether to ignore warnings or not
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
     :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :param max_size: refuse messages that are bigger, in bytes. None for no limit
     :return: (tuple) encryption timestamp (UTC), original data
     """
     verify_key(aes_key)
+    verify_size(msg, max_size)
     try:
         decoded_msg = b64decode(msg)
     except (TypeError, binascii_Error):
@@ -229,6 +261,7 @@ def decrypt_message(
         ignore_warnings,
         objects_as_records=objects_as_records,
         require_trusted_timestamp=require_trusted_timestamp,
+        max_size=None,
     )
 
 
@@ -257,9 +290,10 @@ def aes_decrypt_message(
     ignore_warnings=False,
     *,
     objects_as_records=False,
-    require_trusted_timestamp=False
+    require_trusted_timestamp=False,
+    max_size=DEFAULT_MAX_SIZE
 ):
-    # type: (bytes, bytes, bool, bool, bool) -> Tuple[datetime.datetime, Any]
+    # type: (bytes, bytes, bool, bool, bool, Union[int, None]) -> Tuple[datetime.datetime, Any]
     """
     AES decrypt basic python types and check the encryption timestamp
 
@@ -268,8 +302,10 @@ def aes_decrypt_message(
     :param ignore_warnings: whether to ignore warnings or not
     :param objects_as_records: return safe_pickle.Record objects instead of refusing objects which are not basic types
     :param require_trusted_timestamp: refuse messages the timestamp of which may have been modified (1.x format)
+    :param max_size: refuse messages that are bigger, in bytes. None for no limit
     :return: (tuple) encryption timestamp (UTC), original data
     """
+    verify_size(msg, max_size)
     nonce, tag, timestamp, ciphertext = (msg[0:16], msg[16:32], msg[32:64], msg[64:])
 
     source_timestamp, is_trusted = _parse_timestamp(timestamp)

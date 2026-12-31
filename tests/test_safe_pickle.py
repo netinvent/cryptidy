@@ -339,6 +339,62 @@ def test_old_objects_as_records():
     assert record("dict_class").mapping == {"a": 1}
 
 
+class Thing(object):
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+
+def thing_as_record(**kwargs):
+    return safe_pickle.loads(pickle.dumps(Thing(**kwargs), 4), objects_as_records=True)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda x: [x, x],
+        lambda x: (x, x),
+        lambda x: {1: x, 2: x},
+        lambda x: collections.OrderedDict([(1, x), (2, x)]),
+        lambda x: Thing(a=x, b=x),
+    ],
+)
+def test_to_dict_refuses_repeated_content(build):
+    """
+    These need 100 bytes or so, but whoever goes through the result would never finish
+    """
+    data = []
+    for _ in range(60):
+        data = build(data)
+    record = thing_as_record(content=data)
+    with pytest.raises(ValueError, match="too many times"):
+        record.to_dict()
+
+
+def test_to_dict_keeps_shared_objects():
+    shared = {"values": list(range(1000))}
+    things = [Thing(config=shared, index=index) for index in range(500)]
+    result = thing_as_record(things=things).to_dict()
+    assert result == {
+        "things": [{"config": shared, "index": index} for index in range(500)]
+    }
+    assert result["things"][0]["config"] is result["things"][499]["config"]
+
+
+def test_to_dict_result_is_a_copy():
+    record = thing_as_record(content=[{"a": 1}])
+    record.to_dict()["content"][0]["a"] = 2
+    assert record.content == [{"a": 1}]
+
+
+def test_to_dict_refuses_recursive_records():
+    for build in (lambda x: x, lambda x: [x], lambda x: {"a": (x,)}):
+        thing = Thing()
+        thing.content = build(thing)
+        record = safe_pickle.loads(pickle.dumps(thing, 4), objects_as_records=True)
+        with pytest.raises(ValueError, match="refers to itself"):
+            record.to_dict()
+
+
 def test_records_cannot_be_encrypted():
     lic = decrypt(AES_MESSAGES["license"], objects_as_records=True)
     with pytest.raises(ValueError, match="Cannot encrypt"):

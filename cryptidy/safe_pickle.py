@@ -9,6 +9,7 @@ Pickle encoding and decoding limited to basic types
 Loading a pickle normally allows whoever wrote it to run code, since it may name any function and call it.
 Here, the names found in a pickle are only looked up in the fixed list below, hence no function and no
 application class is ever loaded.
+The structure of the pickle is checked first, since a bogus one could crash Python or take hours, see pickle_check
 
 SECURITY: Never add a type to SAFE_TYPES without checking what an attacker may do by calling it with any
 argument, and never allow the caller to extend that list. Use Record objects instead.
@@ -36,8 +37,18 @@ import uuid
 from collections import OrderedDict
 from typing import Any
 
+# Try to import as absolute when used as module, import as relative for autotests
+try:
+    from cryptidy import pickle_check
+except ImportError:
+    from . import pickle_check
+
 # Fixed so messages do not depend on the Python version that wrote them. Readable by Python 3.4+
 PICKLE_PROTOCOL = 4
+
+# How many elements the result of Record.to_dict() may have in addition to those of the message, because objects are
+# present more than once
+MAX_REPEATED_ITEMS = 1000000
 
 
 def _safe_bytearray(*args):
@@ -76,6 +87,16 @@ SAFE_TYPES = {
     ("builtins", "frozenset"): frozenset,
     ("builtins", "bytearray"): _safe_bytearray,
 }
+
+
+def _is_safe_type(module, name):
+    # type: (str, str) -> bool
+    return _normalize_name(module, name) in SAFE_TYPES
+
+
+def _normalize_name(module, name):
+    # Python 2 name of builtins
+    return "builtins" if module == "__builtin__" else module, name
 
 
 class Record(object):
@@ -149,39 +170,81 @@ class Record(object):
         """
         Get the fields as dict, in which other records are also converted
         """
+        return _Simplifier().convert(self.fields)
+
+
+class _Simplifier(object):
+    """
+    Convert records to basic types. An object that is present more than once is only converted once, and is also
+    the same object in the result.
+
+    A small message may contain a list that contains the same list twice, and so on. Whoever goes through the
+    result would go through billions of elements, so refuse to return it.
+    """
+
+    def __init__(self):
+        # Object id: (result, number of elements to go through), or None while the object is being converted
+        self.memo = {}
+        self.count = 0
+
+    def convert(self, value):
+        # type: (Any) -> Any
         try:
-            return {key: _simplify(value) for key, value in self.fields.items()}
+            result, size = self._convert(value)
         except RecursionError:
             raise ValueError("Record refers to itself or is too deep") from None
+        if size > MAX_REPEATED_ITEMS + 10 * self.count:
+            raise ValueError("Record contains the same objects too many times")
+        return result
 
+    def _convert(self, value):
+        if type(value) not in (list, tuple, dict, OrderedDict) and not isinstance(
+            value, Record
+        ):
+            return value, 1
+        if id(value) in self.memo:
+            converted = self.memo[id(value)]
+            if converted is None:
+                raise ValueError("Record refers to itself or is too deep")
+            return converted
+        self.memo[id(value)] = None
+        if isinstance(value, Record):
+            converted = self._convert_record(value)
+        else:
+            converted = self._convert_container(value)
+        self.memo[id(value)] = converted
+        return converted
 
-def _simplify(value):
-    # type: (Any) -> Any
-    if isinstance(value, Record):
-        if value.fields:
-            return value.to_dict()
-        if value.mapping:
-            return {key: _simplify(item) for key, item in value.mapping.items()}
-        if value.items:
-            return [_simplify(item) for item in value.items]
-        if len(value.args) == 1:
-            return _simplify(value.args[0])
-        return _simplify(value.args) if value.args else {}
-    if type(value) in (list, tuple):
-        return type(value)(_simplify(item) for item in value)
-    if type(value) in (dict, OrderedDict):
-        return type(value)((key, _simplify(item)) for key, item in value.items())
-    return value
+    def _convert_record(self, record):
+        if record.fields:
+            return self._convert(record.fields)
+        if record.mapping:
+            return self._convert(record.mapping)
+        if record.items:
+            return self._convert(record.items)
+        if len(record.args) == 1:
+            return self._convert(record.args[0])
+        return self._convert(record.args) if record.args else ({}, 1)
+
+    def _convert_container(self, value):
+        is_dict = isinstance(value, dict)
+        converted = [
+            self._convert(item) for item in (value.values() if is_dict else value)
+        ]
+        self.count += len(converted)
+        items = [result for result, _ in converted]
+        return (
+            type(value)(zip(value, items) if is_dict else items),
+            1 + sum(size for _, size in converted),
+        )
 
 
 class _SafeUnpickler(pickle.Unpickler):
     objects_as_records = False
 
     def find_class(self, module, name):
-        # Python 2 name of builtins
-        safe_module = "builtins" if module == "__builtin__" else module
         try:
-            return _stand_in(SAFE_TYPES[(safe_module, name)])
+            return _stand_in(SAFE_TYPES[_normalize_name(module, name)])
         except KeyError:
             pass
         class_name = "{}.{}".format(module, name)
@@ -210,6 +273,7 @@ def loads(data, objects_as_records=False):
     :return: decoded data
     """
     try:
+        pickle_check.check(data, _is_safe_type)
         unpickler = _SafeUnpickler(io.BytesIO(data))
         unpickler.objects_as_records = objects_as_records
         return unpickler.load()
