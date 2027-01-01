@@ -44,13 +44,13 @@ def generate_key(size=32):
     :param size: (int) key size, can be 16, 24 or 32 bytes
     :return: (bytes) aes key
     """
-    try:
-        aes_key = get_random_bytes(size)
-        return aes_key
-    except Exception as exc:  # pylint: disable=W0703,broad-except
+    if size not in (16, 24, 32):
         raise ValueError(
-            "Cannot generate AES key: %s" % exc
-        )  # pylint: disable=W0707,raise-missing-from
+            "Cannot generate AES key: Allowed key sizes are 16, 24 or 32 bytes, not {!r}".format(
+                size
+            )
+        )
+    return get_random_bytes(size)
 
 
 def aes_encrypt(msg, aes_key, associated_data=b""):
