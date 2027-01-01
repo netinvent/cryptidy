@@ -13,6 +13,7 @@ import decimal
 import enum
 import os
 import pickle
+import struct
 import uuid
 from base64 import b64encode
 
@@ -196,7 +197,35 @@ def test_bytearray_cannot_eat_memory():
         decrypt(aes_message(payload))
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1\\x00", "rot13", ""])
+def test_bytearray_only_accepts_what_pickle_writes(encoding):
+    payload = global_opcode("builtins", "bytearray") + "(Vx\nV{}\ntR.".format(
+        encoding
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="bytearray"):
+        decrypt(aes_message(payload))
+
+
 # --- Data is not altered
+
+
+@pytest.mark.parametrize("module", ["builtins", "__builtin__"])
+def test_bytearray_written_as_text(module):
+    """
+    Python 2 and PyPy up to 3.7 write them this way
+    """
+    data = bytearray(range(256))
+    text = data.decode("latin-1").encode("utf-8")
+    payload = (
+        b"\x80\x02"
+        + global_opcode(module, "bytearray")
+        + b"X"
+        + struct.pack("<I", len(text))
+        + text
+        + b"X\x07\x00\x00\x00latin-1\x86R."
+    )
+    assert pickle.loads(payload) == data
+    assert_same(decrypt(aes_message(payload)), data)
 
 
 def test_basic_types_are_identical():

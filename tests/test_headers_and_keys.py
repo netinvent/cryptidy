@@ -149,3 +149,14 @@ def test_wrong_rsa_keys():
         key = RSA_KEY.export_key(passphrase="secret", pkcs=pkcs).decode()
         with pytest.raises(TypeError, match="passphrase"):
             decrypt("x", key)
+
+
+@pytest.mark.parametrize("size", [0, 10, 31, 64, -16, None, "32"])
+def test_generate_key_refuses_wrong_sizes(size):
+    with pytest.raises(ValueError, match="16, 24 or 32"):
+        symmetric_encryption.generate_key(size)
+
+
+@pytest.mark.parametrize("size", [16, 24, 32])
+def test_generate_key(size):
+    assert len(symmetric_encryption.generate_key(size)) == size

@@ -55,6 +55,9 @@ def _safe_bytearray(*args):
     # bytearray(10**12) would allocate that much memory
     if not args:
         return bytearray()
+    if len(args) == 2 and type(args[0]) is str and args[1] == "latin-1":
+        # Written by Python 2, and PyPy up to 3.7
+        return bytearray(args[0], "latin-1")
     if len(args) != 1 or type(args[0]) is not bytes:
         raise ValueError("Invalid bytearray content")
     return bytearray(args[0])
